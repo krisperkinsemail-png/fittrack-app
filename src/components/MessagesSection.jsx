@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { PasswordInput } from "./PasswordInput";
 import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
@@ -15,8 +15,13 @@ export default function MessagesSection({ userId }) {
   const [trustedPeer, setTrustedPeer] = useState("");
   const [text, setText] = useState("");
   const [messages, setMessages] = useState([]);
+  const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const listRef = useRef(null);
+  const scrollToBottom = useRef(true);
+  const historyPosition = useRef(null);
+  const initialPageLoaded = useRef(false);
 
   async function loadKeys() {
     const [priv, pubs] = await Promise.all([
@@ -33,20 +38,51 @@ export default function MessagesSection({ userId }) {
   const storageKey = `aifit.messaging.trusted.${userId}`;
   useEffect(() => { setTrustedPeer(localStorage.getItem(storageKey) || ""); }, [storageKey]);
   const peerVerified = Boolean(peer && trustedPeer === fingerprint(peer.key));
+  useEffect(() => {
+    if (!privateKey || peer) return;
+    const timer = setInterval(() => loadKeys().catch((e) => setError(e.message)), 30000);
+    return () => clearInterval(timer);
+  }, [privateKey, peer?.user_id]);
+
+  async function readPage(before) {
+    let query = supabase.from("encrypted_messages").select("id,sender_id,ciphertext,created_at").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(100);
+    if (before) query = query.or(`created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`);
+    const { data, error: fetchError } = await query;
+    if (fetchError) throw fetchError;
+    return Promise.all(data.map(async (row) => {
+      try { return { ...row, body: await decryptMessage(row.ciphertext, privateKey, row.sender_id === userId ? own.key : peer.key) }; }
+      catch { return { ...row, body: "Message could not be verified or decrypted." }; }
+    }));
+  }
+
+  function mergeMessages(rows) {
+    setMessages((current) => {
+      const all = new Map(current.map((message) => [message.id, message]));
+      rows.forEach((message) => all.set(message.id, message));
+      return [...all.values()].sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id.localeCompare(b.id));
+    });
+  }
+
+  useEffect(() => {
+    if (historyPosition.current && listRef.current) {
+      listRef.current.scrollTop = historyPosition.current.top + listRef.current.scrollHeight - historyPosition.current.height;
+      historyPosition.current = null;
+    } else if (scrollToBottom.current && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+      scrollToBottom.current = false;
+    }
+  }, [messages]);
 
   useEffect(() => {
     if (!privateKey || !own || !peerVerified) return;
     let active = true;
     async function refresh() {
-      const { data, error: fetchError } = await supabase.from("encrypted_messages").select("id,sender_id,ciphertext,created_at").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(100);
-      if (fetchError) throw fetchError;
-      const decoded = await Promise.all(data.map(async (row) => {
-        try {
-          const sender = row.sender_id === userId ? own : peer;
-          return { ...row, body: await decryptMessage(row.ciphertext, privateKey, sender.key) };
-        } catch { return { ...row, body: "Message could not be verified or decrypted." }; }
-      }));
-      if (active) setMessages(decoded.reverse());
+      const rows = await readPage();
+      if (active) {
+        if (!initialPageLoaded.current) { setHasOlder(rows.length === 100); initialPageLoaded.current = true; scrollToBottom.current = true; }
+        else if (listRef.current && listRef.current.scrollHeight - listRef.current.scrollTop - listRef.current.clientHeight < 80) scrollToBottom.current = true;
+        mergeMessages(rows);
+      }
     }
     refresh().catch((e) => active && setError(e.message));
     const timer = setInterval(() => refresh().catch((e) => active && setError(e.message)), 15000);
@@ -60,8 +96,8 @@ export default function MessagesSection({ userId }) {
   }
   async function prepare(event) {
     event.preventDefault();
-    if (password.length < 10) { setError("Use a messaging password of at least 10 characters."); return; }
-    if (password !== confirmPassword) { setError("The messaging passwords do not match."); return; }
+    if (password.length < 10) { setError("Use a password of at least 10 characters."); return; }
+    if (password !== confirmPassword) { setError("The passwords do not match."); return; }
     await run(async () => setPendingKeys(await createKeys(password)));
   }
   async function register() {
@@ -75,8 +111,8 @@ export default function MessagesSection({ userId }) {
   async function unlock(event) {
     event.preventDefault();
     await run(async () => {
-      if (recovering && password.length < 10) throw new Error("Use a new messaging password of at least 10 characters.");
-      if (recovering && password !== confirmPassword) throw new Error("The messaging passwords do not match.");
+      if (recovering && password.length < 10) throw new Error("Use a new password of at least 10 characters.");
+      if (recovering && password !== confirmPassword) throw new Error("The passwords do not match.");
       const key = await unlockKey(recovering ? records.private.recovery_key : records.private.password_key, recovering ? recovery.replace(/\s/g, "").toLowerCase() : password);
       if (!own || fingerprint(key) !== fingerprint(own.key)) throw new Error("The private key does not match your registered identity.");
       if (recovering) {
@@ -94,30 +130,41 @@ export default function MessagesSection({ userId }) {
       const { error: sendError } = await supabase.from("encrypted_messages").insert({ sender_id: userId, ciphertext });
       if (sendError) throw sendError;
       setText("");
-      const { data, error: fetchError } = await supabase.from("encrypted_messages").select("id,sender_id,ciphertext,created_at").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(100);
-      if (fetchError) throw fetchError;
-      const decoded = await Promise.all(data.map(async (row) => { try { return { ...row, body: await decryptMessage(row.ciphertext, privateKey, row.sender_id === userId ? own.key : peer.key) }; } catch { return { ...row, body: "Message could not be verified or decrypted." }; } }));
-      setMessages(decoded.reverse());
+      scrollToBottom.current = true;
+      mergeMessages(await readPage());
     });
   }
-  return <section className="card messages-card">
-    <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div><p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p></div>
+  async function loadOlder() {
+    if (!messages.length) return;
+    await run(async () => {
+      scrollToBottom.current = false;
+      const rows = await readPage(messages[0]);
+      if (listRef.current) historyPosition.current = { top: listRef.current.scrollTop, height: listRef.current.scrollHeight };
+      setHasOlder(rows.length === 100);
+      mergeMessages(rows);
+    });
+  }
+  function lockMessages() {
+    setPrivateKey(null); setMessages([]); setHasOlder(false); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
+  }
+  return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
+    {privateKey ? <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div><p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p></div> : <div className="section-heading"><h2>Enter password</h2></div>}
     {error && <p className="messages-error" role="alert">{error}</p>}
-    {!records ? <p className="muted">Loading messaging settings…</p> : pendingKeys ? <div className="section-stack">
-      <h3>Save your recovery key</h3><p>Save this key in your password manager before continuing. It will not be shown again. You need it if you forget your messaging password.</p>
+    {!records ? <p className="muted">Loading…</p> : pendingKeys ? <div className="section-stack">
+      <h3>Save your recovery key</h3><p>Save this key in your password manager before continuing. It will not be shown again. You need it if you forget your password.</p>
       <code className="messages-key">{pendingKeys.recovery}</code>
       <button type="button" disabled={busy} className="primary-button" onClick={register}>I saved my recovery key</button>
     </div> : !records.private ? <form className="form-grid" onSubmit={prepare}>
-      <p>Create a separate messaging password. Your recovery key will be shown next.</p>
-      <PasswordInput label="Messaging password" autoComplete="new-password" minLength={10} value={password} onChange={(e) => setPassword(e.target.value)} required />
-      <PasswordInput label="Confirm messaging password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
-      <button className="primary-button" disabled={busy}>{busy ? "Creating keys…" : "Set up messaging"}</button>
+      <p>Create a password. Your recovery key will be shown next.</p>
+      <PasswordInput label="Password" autoComplete="new-password" minLength={10} value={password} onChange={(e) => setPassword(e.target.value)} required />
+      <PasswordInput label="Confirm password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+      <button className="primary-button" disabled={busy}>{busy ? "Setting up…" : "Continue"}</button>
     </form> : !privateKey ? <form className="form-grid" onSubmit={unlock}>
       {recovering && <label>Recovery key<input type="text" autoComplete="off" value={recovery} onChange={(e) => setRecovery(e.target.value)} required /></label>}
-      <PasswordInput key={recovering ? "recovery" : "unlock"} label={recovering ? "New messaging password" : "Messaging password"} autoComplete={recovering ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} required />
-      {recovering && <PasswordInput label="Confirm new messaging password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />}
-      <button className="primary-button" disabled={busy}>{busy ? "Unlocking…" : recovering ? "Recover and unlock" : "Unlock messages"}</button>
-      <button type="button" className="secondary-button" onClick={() => { setRecovering(!recovering); setError(""); }}>{recovering ? "Use password" : "Forgot messaging password?"}</button>
+      <PasswordInput key={recovering ? "recovery" : "unlock"} label={recovering ? "New password" : "Password"} autoComplete={recovering ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} required />
+      {recovering && <PasswordInput label="Confirm new password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />}
+      <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : recovering ? "Recover access" : "Continue"}</button>
+      <button type="button" className="secondary-button" onClick={() => { setRecovering(!recovering); setError(""); }}>{recovering ? "Use password" : "Forgot password?"}</button>
     </form> : <div className="section-stack">
       <p className="muted">Your verification code: <code className="messages-key">{own && fingerprint(own.key)}</code></p>
       {!peer ? <p>Waiting for the other person to set up messaging.</p> : !peerVerified ? <form className="form-grid" onSubmit={(event) => { event.preventDefault(); const code = peerCode.replace(/\s/g, "").toUpperCase(); if (code !== fingerprint(peer.key)) { setError("The code does not match. Check it with the other person."); return; } localStorage.setItem(storageKey, code); setTrustedPeer(code); setError(""); }}>
@@ -125,10 +172,10 @@ export default function MessagesSection({ userId }) {
         {trustedPeer && <p className="messages-error">The other person's code changed. Verify it again before continuing.</p>}
         <label>Their verification code<input value={peerCode} onChange={(e) => setPeerCode(e.target.value)} autoComplete="off" required /></label><button className="primary-button">Verify</button>
       </form> : <>
-        <div className="messages-list" aria-live="polite">{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}><p>{message.body}</p><small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}</small></article>) : <p className="muted">No messages yet.</p>}</div>
+        <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}><p>{message.body}</p><small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}</small></article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
       </>}
-      <button type="button" className="secondary-button" onClick={() => { setPrivateKey(null); setMessages([]); }}>Lock messages</button>
+      <button type="button" className="secondary-button" onClick={lockMessages}>Back to Goals and lock</button>
     </div>}
   </section>;
 }

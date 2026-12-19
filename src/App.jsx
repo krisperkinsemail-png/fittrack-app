@@ -63,12 +63,10 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState("dashboard");
   const [goalsEditOpen, setGoalsEditOpen] = useState(false);
-  const [messagesOpen, setMessagesOpen] = useState(false);
   const [canMessage, setCanMessage] = useState(false);
   useEffect(() => {
     if (activeTab !== "goals") {
       setGoalsEditOpen(false);
-      setMessagesOpen(false);
     }
   }, [activeTab]);
   useEffect(() => {
@@ -553,11 +551,10 @@ export default function App() {
             <GoalsSection settings={state.settings} onSave={updateSettings} />
             {canMessage && activeTab === "goals" && (
               <div className="button-row">
-                <button type="button" className="secondary-button" aria-expanded={goalsEditOpen} onClick={() => { setGoalsEditOpen(!goalsEditOpen); setMessagesOpen(false); }}>Edit</button>
-                {goalsEditOpen && <button type="button" className="secondary-button" aria-expanded={messagesOpen} onClick={() => setMessagesOpen(!messagesOpen)}>Messages</button>}
+                <button type="button" className="secondary-button" aria-expanded={goalsEditOpen} onClick={() => setGoalsEditOpen(!goalsEditOpen)}>Edit</button>
               </div>
             )}
-            {canMessage && activeTab === "goals" && goalsEditOpen && messagesOpen && <Suspense fallback={<p>Loading messages…</p>}><MessagesSection userId={session.user.id} /></Suspense>}
+            {canMessage && activeTab === "goals" && goalsEditOpen && <Suspense fallback={<p>Loading…</p>}><MessagesSection userId={session.user.id} /></Suspense>}
           </div>
         </section>
 
