@@ -3,8 +3,9 @@ import { supabase } from "../lib/supabase";
 import { PasswordInput } from "./PasswordInput";
 import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, readUnlockedPrivateKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
 import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
+import { mergeMessageHistory } from "../lib/messageHistory";
 
-export default function MessagesSection({ userId }) {
+export default function MessagesSection({ userId, onClose }) {
   const [records, setRecords] = useState(null);
   const [privateKey, setPrivateKey] = useState(null);
   const [pendingKeys, setPendingKeys] = useState(null);
@@ -16,6 +17,8 @@ export default function MessagesSection({ userId }) {
   const [trustedPeer, setTrustedPeer] = useState("");
   const [text, setText] = useState("");
   const [messages, setMessages] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const [editText, setEditText] = useState("");
   const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -25,6 +28,8 @@ export default function MessagesSection({ userId }) {
   const scrollToBottom = useRef(true);
   const historyPosition = useRef(null);
   const initialPageLoaded = useRef(false);
+  const messagesRef = useRef([]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
 
   async function loadKeys() {
     const [priv, pubs] = await Promise.all([
@@ -47,23 +52,20 @@ export default function MessagesSection({ userId }) {
     return () => clearInterval(timer);
   }, [privateKey, peer?.user_id]);
 
-  async function readPage(before) {
-    let query = supabase.from("encrypted_messages").select("id,sender_id,ciphertext,created_at").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(100);
+  async function readPage(before, ids) {
+    let query = supabase.from("encrypted_messages").select("id,sender_id,ciphertext,created_at,edited_at").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(100);
+    if (ids) query = query.in("id", ids);
     if (before) query = query.or(`created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`);
     const { data, error: fetchError } = await query;
     if (fetchError) throw fetchError;
     return Promise.all(data.map(async (row) => {
       try { return { ...row, body: await decryptMessage(row.ciphertext, privateKey, row.sender_id === userId ? own.key : peer.key) }; }
-      catch { return { ...row, body: "Message could not be verified or decrypted." }; }
+      catch { return { ...row, body: "Message could not be verified or decrypted.", invalid: true }; }
     }));
   }
 
   function mergeMessages(rows) {
-    setMessages((current) => {
-      const all = new Map(current.map((message) => [message.id, message]));
-      rows.forEach((message) => all.set(message.id, message));
-      return [...all.values()].sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id.localeCompare(b.id));
-    });
+    setMessages((current) => mergeMessageHistory(current, rows));
   }
 
   useEffect(() => {
@@ -81,6 +83,9 @@ export default function MessagesSection({ userId }) {
     let active = true;
     async function refresh() {
       const rows = await readPage();
+      const recentIds = new Set(rows.map((row) => row.id));
+      const olderIds = messagesRef.current.filter((row) => !recentIds.has(row.id)).map((row) => row.id);
+      for (let i = 0; i < olderIds.length; i += 100) rows.push(...await readPage(null, olderIds.slice(i, i + 100)));
       if (active) {
         if (!initialPageLoaded.current) { setHasOlder(rows.length === 100); initialPageLoaded.current = true; scrollToBottom.current = true; }
         else if (listRef.current && listRef.current.scrollHeight - listRef.current.scrollTop - listRef.current.clientHeight < 80) scrollToBottom.current = true;
@@ -137,6 +142,20 @@ export default function MessagesSection({ userId }) {
       mergeMessages(await readPage());
     });
   }
+  async function saveEdit(event) {
+    event.preventDefault();
+    if (!editing || !editText.trim() || !peerVerified) return;
+    await run(async () => {
+      const ciphertext = await encryptMessage(editText.trim(), privateKey, [own.key, peer.key]);
+      let query = supabase.from("encrypted_messages").update({ ciphertext }).eq("id", editing.id).eq("sender_id", userId);
+      query = editing.edited_at ? query.eq("edited_at", editing.edited_at) : query.is("edited_at", null);
+      const { data, error: updateError } = await query.select("id,sender_id,ciphertext,created_at,edited_at").maybeSingle();
+      if (updateError) throw updateError;
+      if (!data) throw new Error("This message changed on another device. Reload it before editing again.");
+      mergeMessages([{ ...data, body: editText.trim() }]);
+      setEditing(null); setEditText("");
+    });
+  }
   async function enableDeviceUnlock() {
     await run(async () => {
       if (!pendingDeviceUnlock) {
@@ -166,7 +185,8 @@ export default function MessagesSection({ userId }) {
     });
   }
   function lockMessages() {
-    setPrivateKey(null); setMessages([]); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
+    setPrivateKey(null); setMessages([]); setEditing(null); setEditText(""); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
+    onClose();
   }
   return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
     {privateKey ? <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div><p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p></div> : <div className="section-heading"><h2>Enter password</h2></div>}
@@ -194,7 +214,11 @@ export default function MessagesSection({ userId }) {
         {trustedPeer && <p className="messages-error">The other person's code changed. Verify it again before continuing.</p>}
         <label>Their verification code<input value={peerCode} onChange={(e) => setPeerCode(e.target.value)} autoComplete="off" required /></label><button className="primary-button">Verify</button>
       </form> : <>
-        <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}><p>{message.body}</p><small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}</small></article>) : <p className="muted">No messages yet.</p>}</div>
+        <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}>
+          {editing?.id === message.id ? <form className="form-grid" onSubmit={saveEdit}><label>Edit message<textarea maxLength={4000} rows={3} value={editText} onChange={(event) => setEditText(event.target.value)} required /></label><div className="button-row"><button className="primary-button" disabled={busy || !editText.trim()}>Save</button><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setEditText(""); }}>Cancel</button></div></form> : <p>{message.body}</p>}
+          <small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}{message.edited_at ? " · Edited" : ""}</small>
+          {message.sender_id === userId && !message.invalid && editing?.id !== message.id && <button type="button" className="messages-edit" disabled={busy} onClick={() => { setEditing({ id: message.id, edited_at: message.edited_at }); setEditText(message.body); setError(""); }}>Edit</button>}
+        </article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
       </>}
       {passkeyAvailable() && (deviceUnlock

@@ -554,7 +554,7 @@ export default function App() {
                 <button type="button" className="secondary-button" aria-expanded={goalsEditOpen} onClick={() => setGoalsEditOpen(!goalsEditOpen)}>Edit</button>
               </div>
             )}
-            {canMessage && activeTab === "goals" && goalsEditOpen && <Suspense fallback={<p>Loading…</p>}><MessagesSection userId={session.user.id} /></Suspense>}
+            {canMessage && activeTab === "goals" && goalsEditOpen && <Suspense fallback={<p>Loading…</p>}><MessagesSection userId={session.user.id} onClose={() => setGoalsEditOpen(false)} /></Suspense>}
           </div>
         </section>
 
