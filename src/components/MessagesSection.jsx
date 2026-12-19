@@ -4,7 +4,7 @@ import { PasswordInput } from "./PasswordInput";
 import { NotificationSettings } from "./NotificationSettings";
 import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, readUnlockedPrivateKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
 import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
-import { mergeMessageHistory } from "../lib/messageHistory";
+import { mergeMessageHistory, reconcileMessageHistory } from "../lib/messageHistory";
 
 export default function MessagesSection({ userId, onClose }) {
   const [records, setRecords] = useState(null);
@@ -18,6 +18,10 @@ export default function MessagesSection({ userId, onClose }) {
   const [trustedPeer, setTrustedPeer] = useState("");
   const [text, setText] = useState("");
   const [messages, setMessages] = useState([]);
+  const [readReceipts, setReadReceipts] = useState({});
+  const [receiptsEnabled, setReceiptsEnabled] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [deleting, setDeleting] = useState(null);
   const [editing, setEditing] = useState(null);
   const [editText, setEditText] = useState("");
   const [hasOlder, setHasOlder] = useState(false);
@@ -30,6 +34,10 @@ export default function MessagesSection({ userId, onClose }) {
   const historyPosition = useRef(null);
   const initialPageLoaded = useRef(false);
   const messagesRef = useRef([]);
+  const refreshRef = useRef(null);
+  const refreshInFlight = useRef(false);
+  const deletedLocally = useRef(new Set());
+  const recordedReads = useRef(new Set());
   useEffect(() => { messagesRef.current = messages; }, [messages]);
 
   async function loadKeys() {
@@ -47,6 +55,16 @@ export default function MessagesSection({ userId, onClose }) {
   const storageKey = `aifit.messaging.trusted.${userId}`;
   useEffect(() => { setTrustedPeer(localStorage.getItem(storageKey) || ""); }, [storageKey]);
   const peerVerified = Boolean(peer && trustedPeer === fingerprint(peer.key));
+  useEffect(() => {
+    if (!privateKey) return;
+    let active = true;
+    supabase.from("message_read_preferences").select("enabled").eq("user_id", userId).maybeSingle().then(({ data, error: preferenceError }) => {
+      if (!active) return;
+      if (preferenceError) setError("Could not load read receipt settings.");
+      else setReceiptsEnabled(data?.enabled ?? true);
+    });
+    return () => { active = false; };
+  }, [privateKey, userId]);
   useEffect(() => {
     if (!privateKey || peer) return;
     const timer = setInterval(() => loadKeys().catch((e) => setError(e.message)), 30000);
@@ -66,7 +84,7 @@ export default function MessagesSection({ userId, onClose }) {
   }
 
   function mergeMessages(rows) {
-    setMessages((current) => mergeMessageHistory(current, rows));
+    setMessages((current) => mergeMessageHistory(current, rows.filter((row) => !deletedLocally.current.has(row.id))));
   }
 
   useEffect(() => {
@@ -83,20 +101,74 @@ export default function MessagesSection({ userId, onClose }) {
     if (!privateKey || !own || !peerVerified) return;
     let active = true;
     async function refresh() {
-      const rows = await readPage();
-      const recentIds = new Set(rows.map((row) => row.id));
-      const olderIds = messagesRef.current.filter((row) => !recentIds.has(row.id)).map((row) => row.id);
-      for (let i = 0; i < olderIds.length; i += 100) rows.push(...await readPage(null, olderIds.slice(i, i + 100)));
-      if (active) {
-        if (!initialPageLoaded.current) { setHasOlder(rows.length === 100); initialPageLoaded.current = true; scrollToBottom.current = true; }
-        else if (listRef.current && listRef.current.scrollHeight - listRef.current.scrollTop - listRef.current.clientHeight < 80) scrollToBottom.current = true;
-        mergeMessages(rows);
+      if (refreshInFlight.current) return;
+      refreshInFlight.current = true;
+      if (active) setRefreshing(true);
+      try {
+        const trackedIds = new Set(messagesRef.current.map((row) => row.id));
+        const rows = await readPage();
+        const firstPageSize = rows.length;
+        const recentIds = new Set(rows.map((row) => row.id));
+        const olderIds = [...trackedIds].filter((id) => !recentIds.has(id));
+        for (let i = 0; i < olderIds.length; i += 100) rows.push(...await readPage(null, olderIds.slice(i, i + 100)));
+        const ownIds = rows.filter((row) => row.sender_id === userId).map((row) => row.id);
+        const receipts = {};
+        for (let i = 0; i < ownIds.length; i += 100) {
+          const result = await supabase.from("message_read_receipts").select("message_id,message_edited_at").in("message_id", ownIds.slice(i, i + 100));
+          if (result.error) throw result.error;
+          result.data.forEach((receipt) => { receipts[receipt.message_id] = { editedAt: receipt.message_edited_at }; });
+        }
+        if (active) {
+          if (!initialPageLoaded.current) { setHasOlder(firstPageSize === 100); initialPageLoaded.current = true; scrollToBottom.current = true; }
+          else if (listRef.current && listRef.current.scrollHeight - listRef.current.scrollTop - listRef.current.clientHeight < 80) scrollToBottom.current = true;
+          setMessages((current) => reconcileMessageHistory(current, rows, trackedIds, deletedLocally.current));
+          setReadReceipts(receipts);
+        }
+      } catch (refreshError) {
+        if (active) setError(refreshError.message || "Could not refresh. Please try again.");
+      } finally {
+        refreshInFlight.current = false;
+        if (active) setRefreshing(false);
       }
     }
-    refresh().catch((e) => active && setError(e.message));
-    const timer = setInterval(() => refresh().catch((e) => active && setError(e.message)), 15000);
-    return () => { active = false; clearInterval(timer); };
+    refreshRef.current = refresh;
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    refresh();
+    const timer = setInterval(onVisible, 15000);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => { active = false; refreshRef.current = null; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", onVisible); };
   }, [privateKey, own?.public_key, peer?.public_key, peerVerified, userId]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!privateKey || !peerVerified || receiptsEnabled !== true || !list || !("IntersectionObserver" in window)) return;
+    let active = true;
+    const pending = new Set();
+    const observer = new IntersectionObserver((entries) => {
+      if (document.visibilityState !== "visible") return;
+      const items = entries.filter((entry) => entry.isIntersecting).map((entry) => {
+        const row = messagesRef.current.find((message) => message.id === entry.target.dataset.messageId);
+        if (!row || row.sender_id === userId || row.invalid) return null;
+        const version = `${row.id}:${row.edited_at || ""}`;
+        if (recordedReads.current.has(version) || pending.has(version)) return null;
+        pending.add(version);
+        return { message_id: row.id, message_edited_at: row.edited_at, version };
+      }).filter(Boolean);
+      if (!items.length) return;
+      supabase.rpc("record_messages_read", { items: items.map(({ message_id, message_edited_at }) => ({ message_id, message_edited_at })) }).then(({ error: receiptError }) => {
+        items.forEach((item) => pending.delete(item.version));
+        if (!receiptError && active) items.forEach((item) => recordedReads.current.add(item.version));
+      });
+    }, { root: list, threshold: 0 });
+    const observe = () => {
+      observer.disconnect();
+      if (document.visibilityState === "visible") list.querySelectorAll("[data-message-id]").forEach((element) => observer.observe(element));
+    };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => { active = false; observer.disconnect(); document.removeEventListener("visibilitychange", observe); };
+  }, [messages, privateKey, peerVerified, receiptsEnabled, userId]);
 
   async function run(action) {
     setBusy(true); setError("");
@@ -157,6 +229,25 @@ export default function MessagesSection({ userId, onClose }) {
       setEditing(null); setEditText("");
     });
   }
+  async function deleteMessage(id) {
+    await run(async () => {
+      const { data, error: deleteError } = await supabase.from("encrypted_messages").delete().eq("id", id).eq("sender_id", userId).select("id").maybeSingle();
+      if (deleteError) throw deleteError;
+      if (!data) throw new Error("This message could not be deleted. Refresh and try again.");
+      deletedLocally.current.add(id);
+      setMessages((current) => current.filter((message) => message.id !== id));
+      setDeleting(null);
+    });
+  }
+  async function toggleReceipts() {
+    if (receiptsEnabled === null) return;
+    await run(async () => {
+      const next = !receiptsEnabled;
+      const { error: preferenceError } = await supabase.from("message_read_preferences").upsert({ user_id: userId, enabled: next }, { onConflict: "user_id" });
+      if (preferenceError) throw preferenceError;
+      setReceiptsEnabled(next);
+    });
+  }
   async function enableDeviceUnlock() {
     await run(async () => {
       if (!pendingDeviceUnlock) {
@@ -186,7 +277,7 @@ export default function MessagesSection({ userId, onClose }) {
     });
   }
   function lockMessages() {
-    setPrivateKey(null); setMessages([]); setEditing(null); setEditText(""); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
+    setPrivateKey(null); setMessages([]); setReadReceipts({}); setReceiptsEnabled(null); setEditing(null); setDeleting(null); setEditText(""); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null; deletedLocally.current.clear(); recordedReads.current.clear();
     onClose();
   }
   return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
@@ -212,19 +303,23 @@ export default function MessagesSection({ userId, onClose }) {
       <NotificationSettings userId={userId}>
         <p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p>
         <p className="muted">Your verification code: <code className="messages-key">{own && fingerprint(own.key)}</code></p>
+        <p className="muted">Read receipts let the other user know when you view a message.</p>
+        <button type="button" className="secondary-button" role="switch" aria-checked={receiptsEnabled === true} disabled={busy || receiptsEnabled === null} onClick={toggleReceipts}>Read receipts: {receiptsEnabled === null ? "Loading…" : receiptsEnabled ? "On" : "Off"}</button>
         {passkeyAvailable() && (deviceUnlock
           ? <button type="button" className="secondary-button" onClick={() => { removeMessagePasskey(userId); setDeviceUnlock(false); }}>Remove device unlock</button>
           : <button type="button" className="secondary-button" disabled={busy} onClick={enableDeviceUnlock}>{pendingDeviceUnlock ? "Finish setting up device unlock" : "Enable Face ID or device unlock"}</button>)}
       </NotificationSettings>
+      <button type="button" className="secondary-button" disabled={refreshing} onClick={() => { setError(""); if (peerVerified) refreshRef.current?.(); else loadKeys().catch((e) => setError(e.message)); }}>{refreshing ? "Refreshing…" : "Refresh"}</button>
       {!peer ? <p>Waiting for the other person to set up messaging.</p> : !peerVerified ? <form className="form-grid" onSubmit={(event) => { event.preventDefault(); const code = peerCode.replace(/\s/g, "").toUpperCase(); if (code !== fingerprint(peer.key)) { setError("The code does not match. Check it with the other person."); return; } localStorage.setItem(storageKey, code); setTrustedPeer(code); setError(""); }}>
         <p>Ask the other person for their verification code in person or by phone. Enter it here before sending or reading messages. You can find your own code in Settings.</p>
         {trustedPeer && <p className="messages-error">The other person's code changed. Verify it again before continuing.</p>}
         <label>Their verification code<input value={peerCode} onChange={(e) => setPeerCode(e.target.value)} autoComplete="off" required /></label><button className="primary-button">Verify</button>
       </form> : <>
-        <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}>
+        <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article data-message-id={message.id} className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}>
           {editing?.id === message.id ? <form className="form-grid" onSubmit={saveEdit}><label>Edit message<textarea maxLength={4000} rows={3} value={editText} onChange={(event) => setEditText(event.target.value)} required /></label><div className="button-row"><button className="primary-button" disabled={busy || !editText.trim()}>Save</button><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setEditText(""); }}>Cancel</button></div></form> : <p>{message.body}</p>}
-          <small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}{message.edited_at ? " · Edited" : ""}</small>
+          <small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}{message.edited_at ? " · Edited" : ""}{message.sender_id === userId && readReceipts[message.id] && readReceipts[message.id].editedAt === (message.edited_at || null) ? " · Read" : ""}</small>
           {message.sender_id === userId && !message.invalid && editing?.id !== message.id && <button type="button" className="messages-edit" disabled={busy} onClick={() => { setEditing({ id: message.id, edited_at: message.edited_at }); setEditText(message.body); setError(""); }}>Edit</button>}
+          {message.sender_id === userId && editing?.id !== message.id && (deleting === message.id ? <div className="button-row"><span>Delete for both users?</span><button type="button" className="secondary-button" disabled={busy} onClick={() => deleteMessage(message.id)}>Delete</button><button type="button" className="secondary-button" disabled={busy} onClick={() => setDeleting(null)}>Cancel</button></div> : <button type="button" className="messages-edit" disabled={busy} onClick={() => setDeleting(message.id)}>Delete</button>)}
         </article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
       </>}

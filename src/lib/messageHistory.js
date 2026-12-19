@@ -7,3 +7,12 @@ export function mergeMessageHistory(current, incoming) {
   });
   return [...all.values()].sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id.localeCompare(b.id));
 }
+
+// Only remove missing rows that were actually checked during this refresh.
+export function reconcileMessageHistory(current, incoming, trackedIds, deletedIds) {
+  const returnedIds = new Set(incoming.map((message) => message.id));
+  return mergeMessageHistory(
+    current.filter((message) => !deletedIds.has(message.id) && (!trackedIds.has(message.id) || returnedIds.has(message.id))),
+    incoming.filter((message) => !deletedIds.has(message.id))
+  );
+}

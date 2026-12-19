@@ -376,6 +376,7 @@ export default function App() {
             <h1>Welcome back, {firstName}.</h1>
           </div>
           <div className="topbar-actions">
+            {session && <button type="button" className="secondary-button" disabled={syncStatus === "saving"} onClick={retryCloudSync}>Refresh</button>}
             <button type="button" className="secondary-button topbar-home-link" onClick={goToHomepage}>
               Homepage
             </button>
