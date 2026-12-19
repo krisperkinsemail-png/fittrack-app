@@ -5,6 +5,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, readUnlockedPrivateKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
 import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
 import { mergeMessageHistory, reconcileMessageHistory } from "../lib/messageHistory";
+import { decodeMessageContent, encodeMessageContent, findReplyTarget } from "../lib/messageContent";
 
 export default function MessagesSection({ userId, onClose }) {
   const [records, setRecords] = useState(null);
@@ -18,6 +19,8 @@ export default function MessagesSection({ userId, onClose }) {
   const [trustedPeer, setTrustedPeer] = useState("");
   const [text, setText] = useState("");
   const [messages, setMessages] = useState([]);
+  const [replyTo, setReplyTo] = useState(null);
+  const [referencedMessages, setReferencedMessages] = useState({});
   const [readReceipts, setReadReceipts] = useState({});
   const [receiptsEnabled, setReceiptsEnabled] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -30,6 +33,7 @@ export default function MessagesSection({ userId, onClose }) {
   const [deviceUnlock, setDeviceUnlock] = useState(() => hasMessagePasskey(userId));
   const [pendingDeviceUnlock, setPendingDeviceUnlock] = useState(null);
   const listRef = useRef(null);
+  const composerRef = useRef(null);
   const scrollToBottom = useRef(true);
   const historyPosition = useRef(null);
   const initialPageLoaded = useRef(false);
@@ -55,6 +59,7 @@ export default function MessagesSection({ userId, onClose }) {
   const storageKey = `aifit.messaging.trusted.${userId}`;
   useEffect(() => { setTrustedPeer(localStorage.getItem(storageKey) || ""); }, [storageKey]);
   const peerVerified = Boolean(peer && trustedPeer === fingerprint(peer.key));
+  const findReferencedMessage = (id) => findReplyTarget(messages, referencedMessages, id, deletedLocally.current);
   useEffect(() => {
     if (!privateKey) return;
     let active = true;
@@ -78,7 +83,7 @@ export default function MessagesSection({ userId, onClose }) {
     const { data, error: fetchError } = await query;
     if (fetchError) throw fetchError;
     return Promise.all(data.map(async (row) => {
-      try { return { ...row, body: await decryptMessage(row.ciphertext, privateKey, row.sender_id === userId ? own.key : peer.key) }; }
+      try { return { ...row, ...decodeMessageContent(await decryptMessage(row.ciphertext, privateKey, row.sender_id === userId ? own.key : peer.key)) }; }
       catch { return { ...row, body: "Message could not be verified or decrypted.", invalid: true }; }
     }));
   }
@@ -111,6 +116,13 @@ export default function MessagesSection({ userId, onClose }) {
         const recentIds = new Set(rows.map((row) => row.id));
         const olderIds = [...trackedIds].filter((id) => !recentIds.has(id));
         for (let i = 0; i < olderIds.length; i += 100) rows.push(...await readPage(null, olderIds.slice(i, i + 100)));
+        const loadedIds = new Set(rows.map((row) => row.id));
+        const referencedIds = [...new Set(rows.map((row) => row.replyTo).filter((id) => id && !loadedIds.has(id)))];
+        const references = {};
+        for (let i = 0; i < referencedIds.length; i += 100) {
+          const related = await readPage(null, referencedIds.slice(i, i + 100));
+          related.forEach((row) => { if (!deletedLocally.current.has(row.id)) references[row.id] = row; });
+        }
         const ownIds = rows.filter((row) => row.sender_id === userId).map((row) => row.id);
         const receipts = {};
         for (let i = 0; i < ownIds.length; i += 100) {
@@ -123,6 +135,7 @@ export default function MessagesSection({ userId, onClose }) {
           else if (listRef.current && listRef.current.scrollHeight - listRef.current.scrollTop - listRef.current.clientHeight < 80) scrollToBottom.current = true;
           setMessages((current) => reconcileMessageHistory(current, rows, trackedIds, deletedLocally.current));
           setReadReceipts(receipts);
+          setReferencedMessages(references);
         }
       } catch (refreshError) {
         if (active) setError(refreshError.message || "Could not refresh. Please try again.");
@@ -207,10 +220,12 @@ export default function MessagesSection({ userId, onClose }) {
     event.preventDefault();
     if (!text.trim() || !peerVerified) return;
     await run(async () => {
-      const ciphertext = await encryptMessage(text.trim(), privateKey, [own.key, peer.key]);
+      if (replyTo && !messagesRef.current.some((message) => message.id === replyTo && !message.invalid)) throw new Error("The original message is no longer available. Cancel the reply and try again.");
+      const ciphertext = await encryptMessage(encodeMessageContent(text.trim(), replyTo), privateKey, [own.key, peer.key]);
       const { error: sendError } = await supabase.from("encrypted_messages").insert({ sender_id: userId, ciphertext });
       if (sendError) throw sendError;
       setText("");
+      setReplyTo(null);
       scrollToBottom.current = true;
       mergeMessages(await readPage());
     });
@@ -219,13 +234,13 @@ export default function MessagesSection({ userId, onClose }) {
     event.preventDefault();
     if (!editing || !editText.trim() || !peerVerified) return;
     await run(async () => {
-      const ciphertext = await encryptMessage(editText.trim(), privateKey, [own.key, peer.key]);
+      const ciphertext = await encryptMessage(encodeMessageContent(editText.trim(), editing.replyTo), privateKey, [own.key, peer.key]);
       let query = supabase.from("encrypted_messages").update({ ciphertext }).eq("id", editing.id).eq("sender_id", userId);
       query = editing.edited_at ? query.eq("edited_at", editing.edited_at) : query.is("edited_at", null);
       const { data, error: updateError } = await query.select("id,sender_id,ciphertext,created_at,edited_at").maybeSingle();
       if (updateError) throw updateError;
       if (!data) throw new Error("This message changed on another device. Reload it before editing again.");
-      mergeMessages([{ ...data, body: editText.trim() }]);
+      mergeMessages([{ ...data, body: editText.trim(), replyTo: editing.replyTo }]);
       setEditing(null); setEditText("");
     });
   }
@@ -236,6 +251,7 @@ export default function MessagesSection({ userId, onClose }) {
       if (!data) throw new Error("This message could not be deleted. Refresh and try again.");
       deletedLocally.current.add(id);
       setMessages((current) => current.filter((message) => message.id !== id));
+      setReferencedMessages((current) => { const next = { ...current }; delete next[id]; return next; });
       setDeleting(null);
     });
   }
@@ -277,7 +293,7 @@ export default function MessagesSection({ userId, onClose }) {
     });
   }
   function lockMessages() {
-    setPrivateKey(null); setMessages([]); setReadReceipts({}); setReceiptsEnabled(null); setEditing(null); setDeleting(null); setEditText(""); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null; deletedLocally.current.clear(); recordedReads.current.clear();
+    setPrivateKey(null); setMessages([]); setReplyTo(null); setReferencedMessages({}); setText(""); setReadReceipts({}); setReceiptsEnabled(null); setEditing(null); setDeleting(null); setEditText(""); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null; deletedLocally.current.clear(); recordedReads.current.clear();
     onClose();
   }
   return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
@@ -316,12 +332,17 @@ export default function MessagesSection({ userId, onClose }) {
         <label>Their verification code<input value={peerCode} onChange={(e) => setPeerCode(e.target.value)} autoComplete="off" required /></label><button className="primary-button">Verify</button>
       </form> : <>
         <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article data-message-id={message.id} className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}>
+          {message.replyTo && (() => { const original = findReferencedMessage(message.replyTo); return <div className="messages-reply-quote"><small>{original && !original.invalid ? `Reply to ${original.sender_id === userId ? "you" : "the other user"}` : "Original message unavailable"}</small>{original && !original.invalid && <p>{original.body}</p>}</div>; })()}
           {editing?.id === message.id ? <form className="form-grid" onSubmit={saveEdit}><label>Edit message<textarea maxLength={4000} rows={3} value={editText} onChange={(event) => setEditText(event.target.value)} required /></label><div className="button-row"><button className="primary-button" disabled={busy || !editText.trim()}>Save</button><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setEditText(""); }}>Cancel</button></div></form> : <p>{message.body}</p>}
           <small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}{message.edited_at ? " · Edited" : ""}{message.sender_id === userId && readReceipts[message.id] && readReceipts[message.id].editedAt === (message.edited_at || null) ? " · Read" : ""}</small>
-          {message.sender_id === userId && !message.invalid && editing?.id !== message.id && <button type="button" className="messages-edit" disabled={busy} onClick={() => { setEditing({ id: message.id, edited_at: message.edited_at }); setEditText(message.body); setError(""); }}>Edit</button>}
+          {!message.invalid && editing?.id !== message.id && <button type="button" className="messages-edit" disabled={busy} onClick={() => { setReplyTo(message.id); setError(""); composerRef.current?.focus(); }}>Reply</button>}
+          {message.sender_id === userId && !message.invalid && editing?.id !== message.id && <button type="button" className="messages-edit" disabled={busy} onClick={() => { setEditing({ id: message.id, edited_at: message.edited_at, replyTo: message.replyTo }); setEditText(message.body); setError(""); }}>Edit</button>}
           {message.sender_id === userId && editing?.id !== message.id && (deleting === message.id ? <div className="button-row"><span>Delete for both users?</span><button type="button" className="secondary-button" disabled={busy} onClick={() => deleteMessage(message.id)}>Delete</button><button type="button" className="secondary-button" disabled={busy} onClick={() => setDeleting(null)}>Cancel</button></div> : <button type="button" className="messages-edit" disabled={busy} onClick={() => setDeleting(message.id)}>Delete</button>)}
         </article>) : <p className="muted">No messages yet.</p>}</div>
-        <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
+        <form className="form-grid" onSubmit={send}>
+          {replyTo && (() => { const original = findReferencedMessage(replyTo); return <div className="messages-reply-composer"><div><small>{original && !original.invalid ? `Replying to ${original.sender_id === userId ? "your message" : "the other user"}` : "Original message unavailable"}</small>{original && !original.invalid && <p>{original.body}</p>}</div><button type="button" className="secondary-button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">Cancel</button></div>; })()}
+          <label>Message<textarea ref={composerRef} maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim() || (replyTo && !findReferencedMessage(replyTo))}>{busy ? "Sending…" : "Send"}</button>
+        </form>
       </>}
       <button type="button" className="secondary-button" onClick={lockMessages}>Back to Goals and lock</button>
     </div>}
