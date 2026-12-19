@@ -27,3 +27,9 @@ export async function decryptMessage(ciphertext, privateKey, sender) {
   await result.signatures[0].verified;
   return result.data;
 }
+
+export async function readUnlockedPrivateKey(armoredKey) {
+  const key = await pgp.readPrivateKey({ armoredKey });
+  if (!key.isDecrypted()) throw new Error("The saved key is locked. Use your password.");
+  return key;
+}

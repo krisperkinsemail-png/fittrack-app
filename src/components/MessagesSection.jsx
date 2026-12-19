@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { PasswordInput } from "./PasswordInput";
-import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
+import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, readUnlockedPrivateKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
+import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
 
 export default function MessagesSection({ userId }) {
   const [records, setRecords] = useState(null);
@@ -18,6 +19,8 @@ export default function MessagesSection({ userId }) {
   const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deviceUnlock, setDeviceUnlock] = useState(() => hasMessagePasskey(userId));
+  const [pendingDeviceUnlock, setPendingDeviceUnlock] = useState(null);
   const listRef = useRef(null);
   const scrollToBottom = useRef(true);
   const historyPosition = useRef(null);
@@ -134,6 +137,24 @@ export default function MessagesSection({ userId }) {
       mergeMessages(await readPage());
     });
   }
+  async function enableDeviceUnlock() {
+    await run(async () => {
+      if (!pendingDeviceUnlock) {
+        setPendingDeviceUnlock(await beginMessagePasskey(userId));
+        return;
+      }
+      await finishMessagePasskey(userId, privateKey, pendingDeviceUnlock);
+      setPendingDeviceUnlock(null);
+      setDeviceUnlock(true);
+    });
+  }
+  async function unlockDevice() {
+    await run(async () => {
+      const key = await readUnlockedPrivateKey(await unlockWithMessagePasskey(userId));
+      if (!own || fingerprint(key) !== fingerprint(own.key)) throw new Error("The saved key does not match your account. Use your password.");
+      setPrivateKey(key); setPassword(""); setRecovery(""); setRecovering(false);
+    });
+  }
   async function loadOlder() {
     if (!messages.length) return;
     await run(async () => {
@@ -145,7 +166,7 @@ export default function MessagesSection({ userId }) {
     });
   }
   function lockMessages() {
-    setPrivateKey(null); setMessages([]); setHasOlder(false); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
+    setPrivateKey(null); setMessages([]); setHasOlder(false); setPendingDeviceUnlock(null); initialPageLoaded.current = false; scrollToBottom.current = true; historyPosition.current = null;
   }
   return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
     {privateKey ? <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div><p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p></div> : <div className="section-heading"><h2>Enter password</h2></div>}
@@ -164,6 +185,7 @@ export default function MessagesSection({ userId }) {
       <PasswordInput key={recovering ? "recovery" : "unlock"} label={recovering ? "New password" : "Password"} autoComplete={recovering ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} required />
       {recovering && <PasswordInput label="Confirm new password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />}
       <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : recovering ? "Recover access" : "Continue"}</button>
+      {!recovering && deviceUnlock && passkeyAvailable() && <button type="button" className="secondary-button" disabled={busy} onClick={unlockDevice}>Use Face ID or device unlock</button>}
       <button type="button" className="secondary-button" onClick={() => { setRecovering(!recovering); setError(""); }}>{recovering ? "Use password" : "Forgot password?"}</button>
     </form> : <div className="section-stack">
       <p className="muted">Your verification code: <code className="messages-key">{own && fingerprint(own.key)}</code></p>
@@ -175,6 +197,9 @@ export default function MessagesSection({ userId }) {
         <div className="messages-list" ref={listRef} aria-live="polite">{hasOlder && <button type="button" className="secondary-button" disabled={busy} onClick={loadOlder}>Load older messages</button>}{messages.length ? messages.map((message) => <article className={message.sender_id === userId ? "messages-bubble messages-bubble--own" : "messages-bubble"} key={message.id}><p>{message.body}</p><small>{message.sender_id === userId ? "You" : "Them"} · {new Date(message.created_at).toLocaleString()}</small></article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
       </>}
+      {passkeyAvailable() && (deviceUnlock
+        ? <button type="button" className="secondary-button" onClick={() => { removeMessagePasskey(userId); setDeviceUnlock(false); }}>Remove device unlock</button>
+        : <button type="button" className="secondary-button" disabled={busy} onClick={enableDeviceUnlock}>{pendingDeviceUnlock ? "Finish setting up device unlock" : "Enable Face ID or device unlock"}</button>)}
       <button type="button" className="secondary-button" onClick={lockMessages}>Back to Goals and lock</button>
     </div>}
   </section>;
