@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { DashboardSection } from "./components/DashboardSection";
 import { useAuth } from "./components/AuthGate";
 import { DateNavigator } from "./components/DateNavigator";
 import { FoodLogSection } from "./components/FoodLogSection";
 import { MobileTabs } from "./components/MobileTabs";
+import { supabase } from "./lib/supabase";
 import { FeedbackModal, GoalsSection, SettingsSection } from "./components/SettingsSection";
 import { WeightSection } from "./components/WeightSection";
 import { WorkoutSection } from "./components/WorkoutSection";
@@ -25,6 +26,7 @@ const TABS = [
   { id: "workouts", label: "Workouts" },
   { id: "goals", label: "Goals" },
 ];
+const MessagesSection = lazy(() => import("./components/MessagesSection"));
 
 export default function App() {
   const { goToHomepage, session } = useAuth();
@@ -60,6 +62,24 @@ export default function App() {
   } = useFitTrackStore();
 
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [goalsEditOpen, setGoalsEditOpen] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const [canMessage, setCanMessage] = useState(false);
+  useEffect(() => {
+    if (activeTab !== "goals") {
+      setGoalsEditOpen(false);
+      setMessagesOpen(false);
+    }
+  }, [activeTab]);
+  useEffect(() => {
+    let active = true;
+    setCanMessage(false);
+    if (session?.user?.id && supabase) {
+      supabase.from("messaging_access").select("user_id").eq("user_id", session.user.id).maybeSingle()
+        .then(({ data, error }) => { if (active && !error) setCanMessage(Boolean(data)); });
+    }
+    return () => { active = false; };
+  }, [session?.user?.id]);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const [undoToast, setUndoToast] = useState(null);
   const firstName = useMemo(() => {
@@ -529,7 +549,16 @@ export default function App() {
         </section>
 
         <section className={activeTab === "goals" ? "section is-active" : "section"}>
-          <GoalsSection settings={state.settings} onSave={updateSettings} />
+          <div className="section-stack">
+            <GoalsSection settings={state.settings} onSave={updateSettings} />
+            {canMessage && activeTab === "goals" && (
+              <div className="button-row">
+                <button type="button" className="secondary-button" aria-expanded={goalsEditOpen} onClick={() => { setGoalsEditOpen(!goalsEditOpen); setMessagesOpen(false); }}>Edit</button>
+                {goalsEditOpen && <button type="button" className="secondary-button" aria-expanded={messagesOpen} onClick={() => setMessagesOpen(!messagesOpen)}>Messages</button>}
+              </div>
+            )}
+            {canMessage && activeTab === "goals" && goalsEditOpen && messagesOpen && <Suspense fallback={<p>Loading messages…</p>}><MessagesSection userId={session.user.id} /></Suspense>}
+          </div>
         </section>
 
         <section className={activeTab === "settings" ? "section is-active" : "section"}>

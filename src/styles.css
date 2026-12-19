@@ -2314,3 +2314,18 @@ button:focus {
     display: none;
   }
 }
+
+/* Private text conversation */
+.messages-list { display: flex; flex-direction: column; gap: 0.75rem; max-height: 60vh; overflow-y: auto; }
+.messages-bubble { align-self: flex-start; max-width: 85%; padding: 0.8rem 1rem; border-radius: 1rem; background: #202c3d; overflow-wrap: anywhere; }
+.messages-bubble--own { align-self: flex-end; background: #193b69; }
+.messages-bubble p { margin: 0 0 0.35rem; white-space: pre-wrap; }
+.messages-bubble small { opacity: 0.7; }
+.messages-key { overflow-wrap: anywhere; user-select: all; }
+.messages-error { color: #ff9999; overflow-wrap: anywhere; }
+
+.password-field { display: grid; gap: 8px; }
+.password-field__control { position: relative; }
+.password-field__control input { padding-right: 76px; }
+.password-field__toggle { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); min-height: 38px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font-size: 0.85rem; font-weight: 700; cursor: pointer; }
+.password-field__toggle:hover { background: rgba(255, 255, 255, 0.08); }

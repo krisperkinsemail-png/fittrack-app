@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { hasSupabaseConfig, supabase } from "../lib/supabase";
+import { PasswordInput } from "./PasswordInput";
 
 const PASSWORD_RESET_QUERY = "password-reset";
 const PASSWORD_RESET_PATH = "/reset-password";
@@ -499,30 +500,26 @@ export function AuthGate({ children }) {
             mode === "sign-up" ||
             (mode === "update-password" && !needsPasswordResetSession) ? (
               <>
-                <label>
-                  {isUpdatingPassword ? "New password" : "Password"}
-                  <input
-                    type="password"
+                  <PasswordInput
+                    key={mode}
+                    label={isUpdatingPassword ? "New password" : "Password"}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder={isUpdatingPassword ? "Enter new password" : "Enter password"}
                     required
-                    minLength={6}
+                    minLength={mode === "sign-in" ? undefined : 10}
                   />
-                </label>
 
                 {mode === "sign-up" || mode === "update-password" ? (
-                  <label>
-                    {isUpdatingPassword ? "Confirm new password" : "Confirm password"}
-                    <input
-                      type="password"
+                    <PasswordInput
+                      key={`${mode}-confirm`}
+                      label={isUpdatingPassword ? "Confirm new password" : "Confirm password"}
                       value={confirmPassword}
                       onChange={(event) => setConfirmPassword(event.target.value)}
                       placeholder={isUpdatingPassword ? "Re-enter new password" : "Re-enter password"}
                       required
-                      minLength={6}
+                      minLength={10}
                     />
-                  </label>
                 ) : null}
               </>
             ) : null}

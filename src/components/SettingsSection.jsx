@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "./AuthGate";
+import { PasswordInput } from "./PasswordInput";
 
 function roundMacroGrams(calories, percent, caloriesPerGram) {
   return Math.round((Number(calories) * Number(percent || 0)) / 100 / caloriesPerGram);
@@ -420,29 +421,23 @@ export function SettingsSection({
         {session ? (
           <>
             <form className="form-grid account-password-form" onSubmit={handlePasswordSubmit}>
-              <label>
-                New password
-                <input
-                  type="password"
+                <PasswordInput
+                  label="New password"
                   value={accountPassword}
                   onChange={(event) => setAccountPassword(event.target.value)}
                   placeholder="Enter new password"
                   required
-                  minLength={6}
+                  minLength={10}
                 />
-              </label>
 
-              <label>
-                Confirm new password
-                <input
-                  type="password"
+                <PasswordInput
+                  label="Confirm new password"
                   value={accountConfirmPassword}
                   onChange={(event) => setAccountConfirmPassword(event.target.value)}
                   placeholder="Re-enter new password"
                   required
-                  minLength={6}
+                  minLength={10}
                 />
-              </label>
 
               <button
                 type="submit"
