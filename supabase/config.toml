@@ -1,0 +1,2 @@
+[functions.daily-missed-check]
+verify_jwt = false
