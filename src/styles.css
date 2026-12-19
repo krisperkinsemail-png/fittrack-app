@@ -2318,6 +2318,8 @@ button:focus {
 /* Private text conversation */
 .messages-card--fullscreen { position: fixed; inset: 0; z-index: 100; width: 100%; height: 100dvh; overflow-y: auto; border-radius: 0; padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: #0c111b; }
 .messages-card--fullscreen > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+.messages-settings { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-strong); }
+.messages-settings h3, .messages-settings h4, .messages-settings p { margin: 0; }
 .messages-list { display: flex; flex-direction: column; gap: 0.75rem; max-height: 60vh; overflow-y: auto; }
 .messages-bubble { align-self: flex-start; max-width: 85%; padding: 0.8rem 1rem; border-radius: 1rem; background: #202c3d; overflow-wrap: anywhere; }
 .messages-bubble--own { align-self: flex-end; background: #193b69; }

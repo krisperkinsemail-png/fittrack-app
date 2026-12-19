@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { PasswordInput } from "./PasswordInput";
+import { NotificationSettings } from "./NotificationSettings";
 import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, readUnlockedPrivateKey, rewrapKey, unlockKey } from "../lib/messagingCrypto";
 import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
 import { mergeMessageHistory } from "../lib/messageHistory";
@@ -189,7 +190,7 @@ export default function MessagesSection({ userId, onClose }) {
     onClose();
   }
   return <section className={privateKey ? "card messages-card messages-card--fullscreen" : "card messages-card"}>
-    {privateKey ? <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div><p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p></div> : <div className="section-heading"><h2>Enter password</h2></div>}
+    {privateKey ? <div className="section-heading"><div><p className="eyebrow">Private conversation</p><h2>Messages</h2></div></div> : <div className="section-heading"><h2>Enter password</h2></div>}
     {error && <p className="messages-error" role="alert">{error}</p>}
     {!records ? <p className="muted">Loading…</p> : pendingKeys ? <div className="section-stack">
       <h3>Save your recovery key</h3><p>Save this key in your password manager before continuing. It will not be shown again. You need it if you forget your password.</p>
@@ -208,9 +209,15 @@ export default function MessagesSection({ userId, onClose }) {
       {!recovering && deviceUnlock && passkeyAvailable() && <button type="button" className="secondary-button" disabled={busy} onClick={unlockDevice}>Use Face ID or device unlock</button>}
       <button type="button" className="secondary-button" onClick={() => { setRecovering(!recovering); setError(""); }}>{recovering ? "Use password" : "Forgot password?"}</button>
     </form> : <div className="section-stack">
-      <p className="muted">Your verification code: <code className="messages-key">{own && fingerprint(own.key)}</code></p>
+      <NotificationSettings userId={userId}>
+        <p className="muted">Text is encrypted on your device. Messages refresh every 15 seconds.</p>
+        <p className="muted">Your verification code: <code className="messages-key">{own && fingerprint(own.key)}</code></p>
+        {passkeyAvailable() && (deviceUnlock
+          ? <button type="button" className="secondary-button" onClick={() => { removeMessagePasskey(userId); setDeviceUnlock(false); }}>Remove device unlock</button>
+          : <button type="button" className="secondary-button" disabled={busy} onClick={enableDeviceUnlock}>{pendingDeviceUnlock ? "Finish setting up device unlock" : "Enable Face ID or device unlock"}</button>)}
+      </NotificationSettings>
       {!peer ? <p>Waiting for the other person to set up messaging.</p> : !peerVerified ? <form className="form-grid" onSubmit={(event) => { event.preventDefault(); const code = peerCode.replace(/\s/g, "").toUpperCase(); if (code !== fingerprint(peer.key)) { setError("The code does not match. Check it with the other person."); return; } localStorage.setItem(storageKey, code); setTrustedPeer(code); setError(""); }}>
-        <p>Ask the other person for their verification code in person or by phone. Enter it here before sending or reading messages.</p>
+        <p>Ask the other person for their verification code in person or by phone. Enter it here before sending or reading messages. You can find your own code in Settings.</p>
         {trustedPeer && <p className="messages-error">The other person's code changed. Verify it again before continuing.</p>}
         <label>Their verification code<input value={peerCode} onChange={(e) => setPeerCode(e.target.value)} autoComplete="off" required /></label><button className="primary-button">Verify</button>
       </form> : <>
@@ -221,9 +228,6 @@ export default function MessagesSection({ userId, onClose }) {
         </article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}><label>Message<textarea maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button></form>
       </>}
-      {passkeyAvailable() && (deviceUnlock
-        ? <button type="button" className="secondary-button" onClick={() => { removeMessagePasskey(userId); setDeviceUnlock(false); }}>Remove device unlock</button>
-        : <button type="button" className="secondary-button" disabled={busy} onClick={enableDeviceUnlock}>{pendingDeviceUnlock ? "Finish setting up device unlock" : "Enable Face ID or device unlock"}</button>)}
       <button type="button" className="secondary-button" onClick={lockMessages}>Back to Goals and lock</button>
     </div>}
   </section>;

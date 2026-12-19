@@ -10,6 +10,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,ico,webmanifest}"],
         globIgnores: ["**/MessagesSection-*.js"],
+        importScripts: ["/push-worker.js"],
         cleanupOutdatedCaches: true,
       },
       manifest: {
