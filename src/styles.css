@@ -2333,6 +2333,8 @@ button:focus {
 .messages-reply-quote p, .messages-reply-composer p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
 .messages-reply-composer { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px; border-left: 3px solid var(--accent); background: var(--surface-strong); border-radius: 8px; }
 .messages-reply-composer > div { min-width: 0; }
+.message-composer-hint { display: none; font-size: 0.8rem; }
+@media (hover: hover) and (pointer: fine) { .message-composer-hint { display: block; } }
 .messages-key { overflow-wrap: anywhere; user-select: all; }
 .messages-error { color: #ff9999; overflow-wrap: anywhere; }
 

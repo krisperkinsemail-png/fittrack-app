@@ -6,6 +6,7 @@ import { createKeys, decryptMessage, encryptMessage, fingerprint, publicKey, rea
 import { beginMessagePasskey, finishMessagePasskey, hasMessagePasskey, passkeyAvailable, removeMessagePasskey, unlockWithMessagePasskey } from "../lib/messagePasskey";
 import { mergeMessageHistory, reconcileMessageHistory } from "../lib/messageHistory";
 import { decodeMessageContent, encodeMessageContent, findReplyTarget } from "../lib/messageContent";
+import { isSendShortcut } from "../lib/messageKeyboard";
 
 export default function MessagesSection({ userId, onClose }) {
   const [records, setRecords] = useState(null);
@@ -218,7 +219,7 @@ export default function MessagesSection({ userId, onClose }) {
   }
   async function send(event) {
     event.preventDefault();
-    if (!text.trim() || !peerVerified) return;
+    if (busy || !text.trim() || !peerVerified) return;
     await run(async () => {
       if (replyTo && !messagesRef.current.some((message) => message.id === replyTo && !message.invalid)) throw new Error("The original message is no longer available. Cancel the reply and try again.");
       const ciphertext = await encryptMessage(encodeMessageContent(text.trim(), replyTo), privateKey, [own.key, peer.key]);
@@ -341,7 +342,7 @@ export default function MessagesSection({ userId, onClose }) {
         </article>) : <p className="muted">No messages yet.</p>}</div>
         <form className="form-grid" onSubmit={send}>
           {replyTo && (() => { const original = findReferencedMessage(replyTo); return <div className="messages-reply-composer"><div><small>{original && !original.invalid ? `Replying to ${original.sender_id === userId ? "your message" : "the other user"}` : "Original message unavailable"}</small>{original && !original.invalid && <p>{original.body}</p>}</div><button type="button" className="secondary-button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">Cancel</button></div>; })()}
-          <label>Message<textarea ref={composerRef} maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} required /></label><button className="primary-button" disabled={busy || !text.trim() || (replyTo && !findReferencedMessage(replyTo))}>{busy ? "Sending…" : "Send"}</button>
+          <label>Message<textarea ref={composerRef} maxLength={4000} rows={3} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(event) => { if (isSendShortcut(event.nativeEvent, window.matchMedia("(hover: hover) and (pointer: fine)").matches)) { event.preventDefault(); if (!event.repeat && !busy) event.currentTarget.form?.requestSubmit(); } }} required /></label><span className="message-composer-hint muted">Enter to send · Shift+Enter for a new line</span><button className="primary-button" disabled={busy || !text.trim() || (replyTo && !findReferencedMessage(replyTo))}>{busy ? "Sending…" : "Send"}</button>
         </form>
       </>}
       <button type="button" className="secondary-button" onClick={lockMessages}>Back to Goals and lock</button>
